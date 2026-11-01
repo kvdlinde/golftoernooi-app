@@ -585,7 +585,7 @@ let SBK = 'sb_publishable_8sV-EaUZ1rCNGbA-G13dSQ_L6IFWSBO';
    kleine fixes, minor voor nieuwe functies, major voor grote ingrepen).
    Wordt getoond in de header, zo zie je in één oogopslag welke versie
    live staat. */
-const APP_VERSION = '1.60.0';
+const APP_VERSION = '1.60.1';
 try{ localStorage.removeItem('klassementToernooi'); }catch(e){}
 (function(){
   const el = document.getElementById('hdrSub');
@@ -734,8 +734,10 @@ function shots(pH, si){
   const abs = Math.abs(pH);
   const base = Math.floor(abs/18);
   const extra = abs%18;
-  const s = base + (si<=extra?1:0);
-  return pH<0 ? -s : s;
+  // Plus-handicap (sinds v1.60.1): slagen teruggeven begint bij de makkelijkste
+  // hole (SI 18, dan 17, ...), zoals de WHS voorschrijft — niet bij SI 1.
+  if(pH<0) return -(base + (si>18-extra?1:0));
+  return base + (si<=extra?1:0);
 }
 // Netto stableford-punten voor één hole.
 function sfp(score, par, sh){
