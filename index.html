@@ -64,6 +64,10 @@ body{font-family:'IBM Plex Sans','Inter',sans-serif;background:var(--cr);color:v
 .dn-kies{justify-content:flex-start;gap:12px}
 .dn-kies input{width:20px;height:20px;flex-shrink:0;accent-color:var(--gm);margin:0}
 .dn-kies.aan{background:var(--gp)}
+.dn-gast{margin-left:auto;flex-shrink:0;font-size:.72rem;font-weight:700;color:var(--tl);border:1px solid var(--cd);background:#fff;border-radius:20px;padding:3px 9px;white-space:nowrap}
+.dn-gast.aan{color:#fff;background:var(--tm);border-color:var(--tm)}
+.rb.rgast{background:var(--cd);color:var(--tm);font-size:.6rem;width:auto;padding:0 5px;border-radius:9px}
+tr.kls-gast td{color:var(--tl)}
 .keuze-lijst{display:flex;flex-direction:column;gap:10px;margin-top:6px}
 .keuze-knop{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;padding:16px 16px;border:1.5px solid var(--cd);border-radius:var(--r);background:var(--cr);cursor:pointer;font-family:'Inter',sans-serif;color:var(--td)}
 .keuze-knop b{font-size:1rem;color:var(--gd)}
@@ -585,7 +589,7 @@ let SBK = 'sb_publishable_8sV-EaUZ1rCNGbA-G13dSQ_L6IFWSBO';
    kleine fixes, minor voor nieuwe functies, major voor grote ingrepen).
    Wordt getoond in de header, zo zie je in één oogopslag welke versie
    live staat. */
-const APP_VERSION = '1.60.1';
+const APP_VERSION = '1.61.0';
 try{ localStorage.removeItem('klassementToernooi'); }catch(e){}
 (function(){
   const el = document.getElementById('hdrSub');
@@ -856,7 +860,7 @@ function closeModal(id){
    kaart vanzelf weer — alleen dezelfde dag, en niet als hij hem zelf sloot. */
 function onthoudOpenKaart(rondeId){
   if(!ingelogdSpeler) return;
-  try{ localStorage.setItem('rondjeOpenKaart', JSON.stringify({rondeId, spelerId: ingelogdSpeler.id, datum: vandaagStr()})); }catch(e){}
+  lsZet('rondjeOpenKaart', JSON.stringify({rondeId, spelerId: ingelogdSpeler.id, datum: vandaagStr()}));
 }
 function vergeetOpenKaart(){ try{ localStorage.removeItem('rondjeOpenKaart'); }catch(e){} }
 async function herstelOpenKaart(){
@@ -1274,6 +1278,9 @@ alter table toernooien add column if not exists muntjes boolean not null default
 alter table toernooien add column if not exists toon_ph boolean not null default false;
 alter table toernooien add column if not exists toon_exact boolean not null default false;
 
+-- 2i. Gasten: spelen mee, maar tellen niet mee voor het eindklassement (sinds v1.61.0).
+alter table toernooi_deelnemers add column if not exists gast boolean not null default false;
+
 -- 3. Wie iets heeft aangemaakt. Leeg bij alles wat al bestond (= van de Super Admin).
 --    Bepaalt wat een Toernooi Admin mag bewerken of verwijderen.
 alter table toernooien add column if not exists aangemaakt_door uuid references admins(id) on delete set null;
@@ -1636,6 +1643,9 @@ async function laadRollen(){
   // Handicap tonen in het klassement (migratie-1.55.0.sql).
   try{ await sbG('toernooien','select=toon_ph,toon_exact&limit=1'); HCPTOON_AAN = true; }
   catch(e){ HCPTOON_AAN = false; }
+  // Gasten (migratie-1.61.0.sql).
+  try{ await sbG('toernooi_deelnemers','select=gast&limit=1'); GAST_AAN = true; }
+  catch(e){ GAST_AAN = false; }
 }
 async function laadAlles(){
   await laadRollen();
@@ -1670,15 +1680,27 @@ async function laadAlles(){
    Na elke geslaagde laadronde bewaart de app een kopie op de telefoon. Start
    de app op zonder bereik, dan werkt hij daarmee (en blijft de speler
    ingelogd) tot er weer verbinding is. */
+// OPSLAG OP DE TELEFOON (sinds v1.60.2). De browser geeft een app maar een
+// paar MB. De reservekopie van alle gegevens (rondjeSnapshot) nam daar met
+// toernooilogo's bijna alles van in. Kleine maar belangrijke dingen (welke
+// medespelers zijn aangevinkt, scores die nog op bereik wachten) pasten er
+// dan niet meer bij — zonder melding. Nu: de reservekopie bewaart geen logo's
+// meer, en lukt het opslaan van iets belangrijks niet, dan maakt lsZet eerst
+// plaats door de reservekopieën weg te gooien (die komen bij de volgende keer
+// laden vanzelf terug) en probeert het opnieuw.
+function lsZet(key, waarde){
+  try{ localStorage.setItem(key, waarde); return true; }catch(e){}
+  ['rondjeSnapshot','rondjeKaart'].filter(k=>k!==key).forEach(k=>{ try{ localStorage.removeItem(k); }catch(e){} });
+  try{ localStorage.setItem(key, waarde); return true; }catch(e){ return false; }
+}
 function bewaarSnapshot(){
   const snap = {t: Date.now(), allBanen, allLussen, allCombinaties, allTees, allSpelers, allToernooien, allRondes, allDeelnemers,
     allExtraPrijzen, allTeams, allTeamLeden, allAdmins, allToernooiAdmins, allAdminSpelers,
-    vlag: {ROLLEN_AAN, SPELERSLIJST_AAN, BAANLOG_AAN, PH_HANDMATIG_AAN, MAXPH_AAN, WEGVAL_AAN, TOERNOOI_SPEL_AAN, HCPTOON_AAN}};
-  try{ localStorage.setItem('rondjeSnapshot', JSON.stringify(snap)); }
-  catch(e){
-    // Te groot (logo's): dan zonder logo's.
-    try{ snap.allToernooien = allToernooien.map(t=>({...t, logo_data:null})); localStorage.setItem('rondjeSnapshot', JSON.stringify(snap)); }catch(e2){}
-  }
+    vlag: {ROLLEN_AAN, SPELERSLIJST_AAN, BAANLOG_AAN, PH_HANDMATIG_AAN, MAXPH_AAN, WEGVAL_AAN, TOERNOOI_SPEL_AAN, HCPTOON_AAN, GAST_AAN}};
+  // Nooit met logo's (zie OPSLAG OP DE TELEFOON); zonder bereik toont de app
+  // dan alleen geen logo.
+  snap.allToernooien = allToernooien.map(t=>({...t, logo_data:null}));
+  try{ localStorage.setItem('rondjeSnapshot', JSON.stringify(snap)); }catch(e){ try{ localStorage.removeItem('rondjeSnapshot'); }catch(e2){} }
 }
 function herstelSnapshot(){
   let snap = null;
@@ -1690,7 +1712,7 @@ function herstelSnapshot(){
   allAdmins = snap.allAdmins||[]; allToernooiAdmins = snap.allToernooiAdmins||[]; allAdminSpelers = snap.allAdminSpelers||[];
   const v = snap.vlag||{};
   ROLLEN_AAN = !!v.ROLLEN_AAN; SPELERSLIJST_AAN = !!v.SPELERSLIJST_AAN; BAANLOG_AAN = !!v.BAANLOG_AAN; PH_HANDMATIG_AAN = !!v.PH_HANDMATIG_AAN;
-  MAXPH_AAN = !!v.MAXPH_AAN; WEGVAL_AAN = !!v.WEGVAL_AAN; TOERNOOI_SPEL_AAN = !!v.TOERNOOI_SPEL_AAN; HCPTOON_AAN = !!v.HCPTOON_AAN;
+  MAXPH_AAN = !!v.MAXPH_AAN; WEGVAL_AAN = !!v.WEGVAL_AAN; TOERNOOI_SPEL_AAN = !!v.TOERNOOI_SPEL_AAN; HCPTOON_AAN = !!v.HCPTOON_AAN; GAST_AAN = !!v.GAST_AAN;
   return true;
 }
 // Geen verbinding bij het opstarten: blijf het proberen (elke 15 s, en meteen
@@ -2778,6 +2800,7 @@ function scoreKentHcpVast(score){ return !!score && Object.prototype.hasOwnPrope
 let PH_HANDMATIG_AAN = false;
 let MAXPH_AAN = false;          // kolom toernooien.max_playing_hcp bestaat (v1.52.0)
 let WEGVAL_AAN = false;         // kolommen toernooien.wegval_rondes en toernooi_rondes.telt_altijd bestaan (v1.53.0)
+let GAST_AAN = false;           // kolom toernooi_deelnemers.gast bestaat (v1.61.0)
 let HCPTOON_AAN = false;        // kolommen toernooien.toon_ph en toernooien.toon_exact bestaan (v1.55.0)
 let TOERNOOI_SPEL_AAN = false;  // kolommen toernooien.scoring_types en toernooien.muntjes bestaan (v1.54.0)
 function kaartPhHandmatig(score){
@@ -2969,7 +2992,7 @@ function renderBeheerToernooienPanel(){
         </div>
         ${deeln.length? `<div class="ra" style="flex-wrap:wrap">${deeln.map(d=>{
           const sp = allSpelers.find(s=>s.id===d.speler_id);
-          return `<span class="sp sg">${esc(sp?sp.naam:'?')} <a href="#" onclick="event.preventDefault();verwijderDeelnemer('${d.id}')" style="margin-left:6px">×</a></span>`;
+          return `<span class="sp sg">${esc(sp?sp.naam:'?')}${isGast(t.id, d.speler_id)?' <i style="font-weight:500;opacity:.75">(gast)</i>':''} <a href="#" onclick="event.preventDefault();verwijderDeelnemer('${d.id}')" style="margin-left:6px">×</a></span>`;
         }).join('')}</div>` : '<div class="empty">Nog geen deelnemers uitgenodigd.</div>'}
         <div style="display:flex;align-items:center;justify-content:space-between;margin:14px 0 6px">
           <b style="font-family:'Inter',sans-serif;font-size:.8rem;color:var(--tm)">Teams</b>
@@ -4080,10 +4103,11 @@ function tekenDeelnemerLijst(toernooiId){
   if(!alle.length){ wrap.innerHTML = ''; return; }
   lijst.sort((a,b)=> (inToernooi.has(b.id)-inToernooi.has(a.id)) || a.naam.localeCompare(b.naam));
   const kop = termen.length ? 'Spelers die erbij passen' : (sup ? 'Spelers' : 'Spelers uit je eigen toernooien');
-  wrap.innerHTML = `<div class="fg" style="margin-bottom:5px"><label>${kop} <span class="hint">${inToernooi.size} deelnemer(s) — vink aan wie meedoet</span></label></div>
+  wrap.innerHTML = `<div class="fg" style="margin-bottom:5px"><label>${kop} <span class="hint">${inToernooi.size} deelnemer(s) — vink aan wie meedoet. Speelt iemand mee zonder mee te tellen voor het eindklassement? Tik dan op "Gast?".</span></label></div>
     <div class="dn-lijst" id="dnLijst">${lijst.length
       ? lijst.map(sp=>{ const aan = inToernooi.has(sp.id);
-          return `<label class="dn-item dn-kies${aan?' aan':''}" data-id="${sp.id}"><input type="checkbox" tabindex="-1" ${aan?'checked':''} onchange="zetDeelname('${toernooiId}','${sp.id}', this.checked, this)"><span class="dn-n">${esc(sp.naam)}${sup && sp.email?`<span class="dn-e">${esc(sp.email)}</span>`:''}</span></label>`; }).join('')
+          const gast = aan && isGast(toernooiId, sp.id);
+          return `<label class="dn-item dn-kies${aan?' aan':''}" data-id="${sp.id}"><input type="checkbox" tabindex="-1" ${aan?'checked':''} onchange="zetDeelname('${toernooiId}','${sp.id}', this.checked, this)"><span class="dn-n">${esc(sp.naam)}${sup && sp.email?`<span class="dn-e">${esc(sp.email)}</span>`:''}</span>${aan?`<span class="dn-gast${gast?' aan':''}" role="button" title="${gast?'Gast: telt niet mee voor het eindklassement. Tik om hem weer mee te laten tellen.':'Tik om er een gast van te maken: speelt mee, telt niet mee voor het eindklassement.'}" onclick="event.preventDefault();event.stopPropagation();zetGast('${toernooiId}','${sp.id}')">${gast?'✓ Gast':'Gast?'}</span>`:''}</label>`; }).join('')
       : `<div class="dn-leeg">${sup?'Geen bestaande speler gevonden — vul e-mailadres en naam in en kies Toevoegen.':'Niemand uit je eigen toernooien — kies Toevoegen om verder te zoeken.'}</div>`}</div>`;
 }
 // Na een koppeling in het venster "Deelnemer toevoegen".
@@ -4161,6 +4185,28 @@ async function zetDeelname(toernooiId, spelerId, aan, vinkje){
     tekenDeelnemerLijst(toernooiId);
     renderBeheerToernooienPanel();
   }
+}
+// GASTEN (sinds v1.61.0). Een gast speelt gewoon mee en vult zijn scores in,
+// maar telt niet mee voor het eindklassement en niet voor de teams. In het
+// klassement staat hij alleen als je op één ronde sorteert, met "gast" in
+// plaats van een plaats. Funnies kan hij wel winnen.
+function isGast(toernooiId, spelerId){
+  return !!(GAST_AAN && allDeelnemers.some(d=>d.toernooi_id===toernooiId && d.speler_id===spelerId && d.gast));
+}
+async function zetGast(toernooiId, spelerId){
+  if(!magToernooiBeheren(toernooiId)){ geenRechten(); return; }
+  if(!GAST_AAN){ toast(isSuperAdmin()?'Voer eerst migratie-1.61.0.sql uit in Supabase en open de app opnieuw.':'Gasten kan nog niet. Vraag de Super Admin om migratie-1.61.0.sql uit te voeren in Supabase.', true); return; }
+  const d = allDeelnemers.find(x=>x.toernooi_id===toernooiId && x.speler_id===spelerId);
+  if(!d) return;
+  const nieuw = !d.gast;
+  try{
+    await sbPa('toernooi_deelnemers', d.id, {gast: nieuw});
+    allDeelnemers.filter(x=>x.toernooi_id===toernooiId && x.speler_id===spelerId).forEach(x=>x.gast = nieuw);
+    const sp = allSpelers.find(x=>x.id===spelerId);
+    toast((sp?sp.naam:'Speler')+(nieuw?' is gast: telt niet mee voor het eindklassement':' telt weer gewoon mee'));
+  }catch(e){ toast('Mislukt: '+e.message, true); }
+  tekenDeelnemerLijst(toernooiId);
+  renderBeheerToernooienPanel();
 }
 async function verwijderDeelnemer(id){
   try{ await sbD('toernooi_deelnemers', id); toast('Deelnemer verwijderd'); await laadAlles(); renderBeheerToernooienPanel(); }
@@ -5590,6 +5636,7 @@ function rondeWinnaars(ronde, scores){
   const kandidaten = [];
   scores.forEach(sc=>{
     if(sc.ronde_id!==ronde.id || sc.stableford==null) return;
+    if(isGast(ronde.toernooi_id, sc.speler_id)) return; // gast wint geen ronde (sinds v1.61.0)
     let w = null;
     if(type==='stableford') w = effectieveStablefordVoorRonde(sc, ronde, holes);
     else if(type==='abs-netto' || type==='abs-bruto'){ const abs = absStrokeplayVoorScore(sc, holes); if(abs) w = type==='abs-netto' ? abs.netto : abs.bruto; }
@@ -6366,7 +6413,7 @@ function scMedeTeeKey(ctx){ return 'scMedeTee_'+ctx.rondeId+'_'+ctx.spelerId; }
 function scMedeTeeLees(ctx){ try{ return JSON.parse(localStorage.getItem(scMedeTeeKey(ctx))||'{}')||{}; }catch(e){ return ctx._medeTee||{}; } }
 function scMedeTeeZet(ctx, subjectId, teeId){
   const m = scMedeTeeLees(ctx); m[subjectId] = teeId; ctx._medeTee = m;
-  try{ localStorage.setItem(scMedeTeeKey(ctx), JSON.stringify(m)); }catch(e){}
+  lsZet(scMedeTeeKey(ctx), JSON.stringify(m));
 }
 function scMedeTee(ctx, subjectId){
   const rij = (ctx.kolomScores||[]).find(s=>s.speler_id===subjectId);
@@ -6428,6 +6475,9 @@ function scActieveMedespelerKey(ctx){ return 'scMedeInvoer_'+ctx.rondeId+'_'+ctx
 // tegelijk aanvinken (sinds v1.36.0; daarvoor hooguit één). Een keuze die
 // nog in de oude vorm is onthouden (één los getal) wordt gewoon gelezen.
 function scActieveMedespelerKolommen(ctx){
+  // Wat in dit venster is aangevinkt, staat ook in het geheugen (sinds
+  // v1.60.2): dan werken de vinkjes ook als de telefoon het niet kon opslaan.
+  if(Array.isArray(ctx._medeKolommen)) return ctx._medeKolommen.filter(i=>i>0 && i<(ctx.kolomSpelers||[]).length);
   let raw;
   try{ raw = localStorage.getItem(scActieveMedespelerKey(ctx)); }catch(e){ return []; }
   if(raw==null || raw==='') return [];
@@ -6444,12 +6494,11 @@ function scToggleMedespelerInvoer(ci){
   const ctx = window._scCtx;
   if(!ctx) return;
   const key = scActieveMedespelerKey(ctx);
-  try{
-    const huidig = scActieveMedespelerKolommen(ctx);
-    const nieuw = huidig.includes(ci) ? huidig.filter(x=>x!==ci) : huidig.concat(ci).sort((a,b)=>a-b);
-    if(nieuw.length) localStorage.setItem(key, JSON.stringify(nieuw));
-    else localStorage.removeItem(key);
-  }catch(e){ /* localStorage niet beschikbaar (bv. privénavigatie) — vinkje werkt dan alleen voor deze render */ }
+  const huidig = scActieveMedespelerKolommen(ctx);
+  const nieuw = huidig.includes(ci) ? huidig.filter(x=>x!==ci) : huidig.concat(ci).sort((a,b)=>a-b);
+  ctx._medeKolommen = nieuw;
+  if(nieuw.length) lsZet(key, JSON.stringify(nieuw));
+  else { try{ localStorage.removeItem(key); }catch(e){} }
   const grid = document.getElementById('scGrid');
   if(grid) grid.innerHTML = scoreGridHtml(ctx);
   const sid = (ctx.kolomSpelers||[])[ci];
@@ -6745,7 +6794,7 @@ async function scGridCommit(kolomIdx, holeIndex, aantalHoles){
    kaart van de speler opnieuw uit. Ook na een herstart blijven ze bewaard. */
 function isNetwerkFout(e){ return !!(e && /^Netwerkfout/.test(String(e.message||''))); }
 function wachtrijLees(){ try{ const w = JSON.parse(localStorage.getItem('rondjeWachtrij')||'[]'); return Array.isArray(w) ? w : []; }catch(e){ return []; } }
-function wachtrijSchrijf(w){ try{ localStorage.setItem('rondjeWachtrij', JSON.stringify(w)); }catch(e){} }
+function wachtrijSchrijf(w){ lsZet('rondjeWachtrij', JSON.stringify(w)); }
 function wachtrijSleutel(x){ return [x.rondeId, x.spelerId, x.holeIndex, x.door].join('|'); }
 function wachtrijHaalWeg(rondeId, spelerId, holeIndex, door){
   const k = wachtrijSleutel({rondeId, spelerId, holeIndex, door});
@@ -6857,7 +6906,7 @@ async function wachtrijVerstuur(){
         const oud = teDoen.find(t=>t.k===k);
         if(oud){ if(x.teeId) oud.teeId = x.teeId; if(x.pH!=null) oud.pH = x.pH; }
         else teDoen.push({k, rondeId:x.rondeId, spelerId:x.spelerId, teeId:x.teeId||null, pH:x.pH});
-        localStorage.setItem('rondjeOfficieelTeDoen', JSON.stringify(teDoen));
+        lsZet('rondjeOfficieelTeDoen', JSON.stringify(teDoen));
       }
       await logSchrijf(x);
       gelukt++;
@@ -6874,7 +6923,7 @@ async function wachtrijVerstuur(){
       const t = teDoen[0];
       await officieelBijwerken(t.rondeId, t.spelerId, t.teeId, t.pH);
       teDoen.shift();
-      localStorage.setItem('rondjeOfficieelTeDoen', JSON.stringify(teDoen));
+      lsZet('rondjeOfficieelTeDoen', JSON.stringify(teDoen));
     }
     if(gelukt) toast(gelukt===1 ? '1 score alsnog verstuurd' : gelukt+' scores alsnog verstuurd');
   }catch(e){ /* nog geen bereik: de volgende poging gaat verder waar deze stopte */ }
@@ -7727,7 +7776,12 @@ async function tekenKlassementBody(toernooiId, mode){
   // (Teams met al ingevulde muntjes mag wél door: die tellen ook zonder complete kaart.)
   if(!rows.length && !(mode==='teams' && muntjesRijen.length)){ body.innerHTML = `<div class="empty">${admin?'Nog geen scores ingevoerd.':'Nog geen volledige kaarten in gesloten rondes.'}</div>`; return; }
 
-  if(mode==='teams'){ renderTeamsKlassementBody(body, toernooiId, rondes, labels, labelText, liveLabels, perSpeler, admin, muntjesRondes, muntjesRijen, klsRegLabels); return; }
+  if(mode==='teams'){
+    // Gasten tellen niet mee voor de teams (sinds v1.61.0).
+    const perSpelerTeams = {}; Object.keys(perSpeler).forEach(id=>{ if(!isGast(toernooiId, id)) perSpelerTeams[id] = perSpeler[id]; });
+    renderTeamsKlassementBody(body, toernooiId, rondes, labels, labelText, liveLabels, perSpelerTeams, admin, muntjesRondes, muntjesRijen.filter(m=>!isGast(toernooiId, m.speler_id)), klsRegLabels);
+    return;
+  }
 
   const sortLabelActief = klsSortLabel && labels.includes(klsSortLabel) ? klsSortLabel : null;
   if(sortLabelActief){
@@ -7749,6 +7803,12 @@ async function tekenKlassementBody(toernooiId, mode){
   else if(mode==='strokeplay-bruto') rows.sort((a,b)=> a.totStrokeplayBruto-b.totStrokeplayBruto || countbackCompareBruto(a,b));
   else if(mode==='birdie-bruto') rows.sort((a,b)=> (b.totBirdiesBruto+b.totEaglesBruto)-(a.totBirdiesBruto+a.totEaglesBruto) || b.totEaglesBruto-a.totEaglesBruto);
 
+  // Gasten (sinds v1.61.0): niet in het eindklassement (sorteren op Totaal);
+  // wel als je op één ronde sorteert, zonder plaats. De plaatsen tellen alleen
+  // de echte deelnemers.
+  const gasten = rows.filter(a=>isGast(toernooiId, a.speler_id));
+  if(!sortLabelActief) rows = rows.filter(a=>!isGast(toernooiId, a.speler_id));
+  const plaatsVan = {}; { let n = 0; rows.forEach(a=>{ if(!isGast(toernooiId, a.speler_id)) plaatsVan[a.speler_id] = ++n; }); }
   const tKls = toernooiById(toernooiId);
   const toonPh = !!(HCPTOON_AAN && tKls && tKls.toon_ph), toonEx = !!(HCPTOON_AAN && tKls && tKls.toon_exact);
   const hcpModes = ['stableford','abs-netto','abs-bruto','strokeplay-netto','strokeplay-bruto'];
@@ -7802,16 +7862,18 @@ async function tekenKlassementBody(toernooiId, mode){
   </tr></thead><tbody>
   ${rows.map((a,i)=>{
     const sp = allSpelers.find(s=>s.id===a.speler_id);
-    const rb = i===0?'r1':i===1?'r2':i===2?'r3':'ro';
-    return `<tr>
-      <td><span class="rb ${rb}">${i+1}</span></td>
+    const gast = !(a.speler_id in plaatsVan);
+    const nr = plaatsVan[a.speler_id];
+    const rb = gast?'rgast':nr===1?'r1':nr===2?'r2':nr===3?'r3':'ro';
+    return `<tr${gast?' class="kls-gast"':''}>
+      <td><span class="rb ${rb}">${gast?'gast':nr}</span></td>
       <td><b>${esc(sp?sp.naam:'?')}</b></td>
       ${labels.map(l=>{
         const pl = a.perLabel[l];
         const klikbaar = pl && pl.scoreIds && pl.scoreIds.length;
         return `<td style="text-align:center"${klikbaar?` class="klikbaar" onclick='openScorekaartPopup(${JSON.stringify(pl.scoreIds)})'`:''}>${cel(pl, l)}</td>`;
       }).join('')}
-      <td style="text-align:center"><b style="color:var(--gd)">${totaal(a)}</b></td>
+      <td style="text-align:center">${gast?'<span style="color:var(--tl)" title="Een gast telt niet mee voor het eindklassement">—</span>':`<b style="color:var(--gd)">${totaal(a)}</b>`}</td>
     </tr>`;
   }).join('')}
   </tbody></table></div>
@@ -7822,6 +7884,7 @@ async function tekenKlassementBody(toernooiId, mode){
   ${mode==='strokeplay-netto'?'<p style="font-size:.72rem;color:var(--tl);font-family:\'Inter\',sans-serif;margin-top:8px">Strokeplay netto: totaal aantal slagen min playing handicap, zonder aftopping per hole. Laagste totaal wint.</p>':''}
   ${mode==='strokeplay-bruto'?'<p style="font-size:.72rem;color:var(--tl);font-family:\'Inter\',sans-serif;margin-top:8px">Strokeplay bruto: totaal aantal slagen, zonder aftopping per hole en zonder handicap-correctie. Laagste totaal wint.</p>':''}
   ${mode==='birdie-bruto'?'<p style="font-size:.72rem;color:var(--tl);font-family:\'Inter\',sans-serif;margin-top:8px">Bruto birdies/eagles t.o.v. par (geen handicap-correctie).</p>':''}
+  ${gasten.length?`<p style="font-size:.72rem;color:var(--tl);font-family:'Inter',sans-serif;margin-top:4px">${gasten.length===1?'1 gast speelt':gasten.length+' gasten spelen'} mee zonder mee te tellen voor het eindklassement${sortLabelActief?'; gasten staan erbij zonder plaats.':'. Tik op een ronde-kolom om ook hun scores te zien.'}</p>`:''}
   <p style="font-size:.68rem;color:var(--tl);font-family:'Inter',sans-serif;margin-top:4px">Tik op een ronde-kolom om alleen op die ronde te sorteren, of op "Totaal" om terug te gaan.</p>
   `;
 }
@@ -7861,7 +7924,7 @@ function renderTeamsKlassementBody(body, toernooiId, rondes, labels, labelText, 
   const lidVan = (tAgg, spelerId)=> tAgg.leden[spelerId] || (tAgg.leden[spelerId] = {speler_id:spelerId, perLabel:{}, kPerLabel:{}, totaal:0, mPerLabel:{}, mTotaal:null, scoreIds:{}});
   // Iedereen die standaard bij een team is ingedeeld staat erbij, ook wie nog
   // geen volledige kaart heeft (die krijgt streepjes).
-  allDeelnemers.filter(d=>d.toernooi_id===toernooiId && d.status!=='afgemeld').forEach(d=>{
+  allDeelnemers.filter(d=>d.toernooi_id===toernooiId && d.status!=='afgemeld' && !isGast(toernooiId, d.speler_id)).forEach(d=>{
     const teamId = effectiefTeamId(d.speler_id, null, toernooiId);
     if(teamId && perTeam[teamId]) lidVan(perTeam[teamId], d.speler_id);
   });
