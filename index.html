@@ -64,6 +64,12 @@ body{font-family:'IBM Plex Sans','Inter',sans-serif;background:var(--cr);color:v
 .dn-kies{justify-content:flex-start;gap:12px}
 .dn-kies input{width:20px;height:20px;flex-shrink:0;accent-color:var(--gm);margin:0}
 .dn-kies.aan{background:var(--gp)}
+.tee-pph{margin:0 0 14px;font-family:'Inter',sans-serif;font-size:.82rem}
+.tee-pph summary{cursor:pointer;color:var(--tm);font-weight:600}
+.tee-pph-grid{display:grid;grid-template-columns:repeat(9,1fr);gap:4px}
+.tee-pph-grid label{display:flex;flex-direction:column;align-items:center;font-size:.68rem;color:var(--tl)}
+.tee-pph-grid input{width:100%;text-align:center;padding:6px 2px}
+.tee-pph-grid input.anders{border-color:var(--gd);background:var(--gp);font-weight:700}
 .dn-gast{margin-left:auto;flex-shrink:0;font-size:.72rem;font-weight:700;color:var(--tl);border:1px solid var(--cd);background:#fff;border-radius:20px;padding:3px 9px;white-space:nowrap}
 .dn-gast.aan{color:#fff;background:var(--tm);border-color:var(--tm)}
 .rb.rgast{background:var(--cd);color:var(--tm);font-size:.6rem;width:auto;padding:0 5px;border-radius:9px}
@@ -589,7 +595,7 @@ let SBK = 'sb_publishable_8sV-EaUZ1rCNGbA-G13dSQ_L6IFWSBO';
    kleine fixes, minor voor nieuwe functies, major voor grote ingrepen).
    Wordt getoond in de header, zo zie je in één oogopslag welke versie
    live staat. */
-const APP_VERSION = '1.62.0';
+const APP_VERSION = '1.63.0';
 try{ localStorage.removeItem('klassementToernooi'); }catch(e){}
 (function(){
   const el = document.getElementById('hdrSub');
@@ -747,6 +753,15 @@ function shots(pH, si, n){
   if(pH<0) return -(base + (si>n-extra?1:0));
   return base + (si<=extra?1:0);
 }
+// PAR PER TEE (sinds v1.63.0). Op sommige banen heeft een hole voor dames
+// een andere par dan voor heren. Een tee kan daarom een eigen par per hole
+// hebben (tees.hole_pars, even lang als de lus). Zonder die lijst geldt de
+// par van de lus. holesVoorTee geeft de holes met de par van die tee.
+function holesVoorTee(holes, tee){
+  if(!holes || !tee || !Array.isArray(tee.hole_pars) || tee.hole_pars.length!==holes.length) return holes;
+  return holes.map((h,i)=>{ const p = parseInt(tee.hole_pars[i],10); return isNaN(p) ? h : {...h, par:p}; });
+}
+function holesVoorScore(score, holes){ return holesVoorTee(holes, score && score.tee_id ? teeById(score.tee_id) : null); }
 // Slagen op een hole uit combinatieHoles: werkt voor 9 en 18 holes.
 function shotsH(pH, h){ return h ? shots(pH, h.sr!=null ? h.sr : h.si, h.n || 18) : 0; }
 // Netto stableford-punten voor één hole.
@@ -1296,6 +1311,9 @@ alter table toernooien add column if not exists toon_exact boolean not null defa
 -- 2i. Gasten: spelen mee, maar tellen niet mee voor het eindklassement (sinds v1.61.0).
 alter table toernooi_deelnemers add column if not exists gast boolean not null default false;
 
+-- 2j. Par per hole per tee, bv. voor dames (sinds v1.63.0).
+alter table tees add column if not exists hole_pars jsonb;
+
 -- 3. Wie iets heeft aangemaakt. Leeg bij alles wat al bestond (= van de Super Admin).
 --    Bepaalt wat een Toernooi Admin mag bewerken of verwijderen.
 alter table toernooien add column if not exists aangemaakt_door uuid references admins(id) on delete set null;
@@ -1661,6 +1679,9 @@ async function laadRollen(){
   // Gasten (migratie-1.61.0.sql).
   try{ await sbG('toernooi_deelnemers','select=gast&limit=1'); GAST_AAN = true; }
   catch(e){ GAST_AAN = false; }
+  // Par per hole per tee (migratie-1.63.0.sql).
+  try{ await sbG('tees','select=hole_pars&limit=1'); TEEPAR_AAN = true; }
+  catch(e){ TEEPAR_AAN = false; }
 }
 async function laadAlles(){
   await laadRollen();
@@ -1711,7 +1732,7 @@ function lsZet(key, waarde){
 function bewaarSnapshot(){
   const snap = {t: Date.now(), allBanen, allLussen, allCombinaties, allTees, allSpelers, allToernooien, allRondes, allDeelnemers,
     allExtraPrijzen, allTeams, allTeamLeden, allAdmins, allToernooiAdmins, allAdminSpelers,
-    vlag: {ROLLEN_AAN, SPELERSLIJST_AAN, BAANLOG_AAN, PH_HANDMATIG_AAN, MAXPH_AAN, WEGVAL_AAN, TOERNOOI_SPEL_AAN, HCPTOON_AAN, GAST_AAN}};
+    vlag: {ROLLEN_AAN, SPELERSLIJST_AAN, BAANLOG_AAN, PH_HANDMATIG_AAN, MAXPH_AAN, WEGVAL_AAN, TOERNOOI_SPEL_AAN, HCPTOON_AAN, GAST_AAN, TEEPAR_AAN}};
   // Nooit met logo's (zie OPSLAG OP DE TELEFOON); zonder bereik toont de app
   // dan alleen geen logo.
   snap.allToernooien = allToernooien.map(t=>({...t, logo_data:null}));
@@ -1727,7 +1748,7 @@ function herstelSnapshot(){
   allAdmins = snap.allAdmins||[]; allToernooiAdmins = snap.allToernooiAdmins||[]; allAdminSpelers = snap.allAdminSpelers||[];
   const v = snap.vlag||{};
   ROLLEN_AAN = !!v.ROLLEN_AAN; SPELERSLIJST_AAN = !!v.SPELERSLIJST_AAN; BAANLOG_AAN = !!v.BAANLOG_AAN; PH_HANDMATIG_AAN = !!v.PH_HANDMATIG_AAN;
-  MAXPH_AAN = !!v.MAXPH_AAN; WEGVAL_AAN = !!v.WEGVAL_AAN; TOERNOOI_SPEL_AAN = !!v.TOERNOOI_SPEL_AAN; HCPTOON_AAN = !!v.HCPTOON_AAN; GAST_AAN = !!v.GAST_AAN;
+  MAXPH_AAN = !!v.MAXPH_AAN; WEGVAL_AAN = !!v.WEGVAL_AAN; TOERNOOI_SPEL_AAN = !!v.TOERNOOI_SPEL_AAN; HCPTOON_AAN = !!v.HCPTOON_AAN; GAST_AAN = !!v.GAST_AAN; TEEPAR_AAN = !!v.TEEPAR_AAN;
   return true;
 }
 // Geen verbinding bij het opstarten: blijf het proberen (elke 15 s, en meteen
@@ -2392,7 +2413,7 @@ function renderBanenPanel(){
               ${bewerkbaar?`<button class="btn bd bsm" onclick="verwijderLus('${l.id}')">×</button>`:''}
             </div>
           </div>
-          ${tees.length?`<div class="ra">${tees.map(t=>`<span class="sp sbdg">${esc(t.kleur)} · CR ${t.course_rating} / Slope ${t.slope_rating}${teeKnoppen(t, comb.id)}</span>`).join('')}</div>`:''}
+          ${tees.length?`<div class="ra">${tees.map(t=>`<span class="sp sbdg">${esc(t.kleur)} · CR ${t.course_rating} / Slope ${t.slope_rating}${Array.isArray(t.hole_pars)?' · eigen par '+t.par:''}${teeKnoppen(t, comb.id)}</span>`).join('')}</div>`:''}
           </div>`;
         }).join('') : ''}
         ${inhoud?`<div style="display:flex;justify-content:flex-end;margin:4px 0 6px"><button class="btn bg bsm" onclick="openLusModal('${baan.id}')">+ Lus</button></div>`:''}
@@ -2635,6 +2656,33 @@ async function verwijderCombinatie(id){
   catch(e){ toast('Verwijderen mislukt: '+e.message, true); }
 }
 
+// Par per hole voor één tee (sinds v1.63.0), bv. voor dames. Ingeklapt als
+// de tee dezelfde par heeft als de lus; alleen afwijkingen worden bewaard.
+function teeParPerHoleHtml(comb, tee){
+  const holes = combinatieHoles(comb) || [];
+  if(!holes.length) return '';
+  const eigen = !!(tee && Array.isArray(tee.hole_pars) && tee.hole_pars.length===holes.length);
+  const pars = eigen ? tee.hole_pars : holes.map(h=>h.par);
+  if(!TEEPAR_AAN) return '';
+  return `<details class="tee-pph" ${eigen?'open':''}>
+    <summary>Andere par per hole voor deze tee? <span class="hint">bv. voor dames</span></summary>
+    <p class="hint" style="margin:6px 0 8px">Pas alleen de holes aan waar deze tee een andere par heeft dan op de scorekaart van de lus. De Stableford en de netto score rekenen dan met deze par.</p>
+    <div class="tee-pph-grid">${holes.map((h,i)=>`<label><span>${i+1}</span><input type="number" min="3" max="6" id="teeHp_${i}" value="${pars[i]}" data-lus="${h.par}" ${String(pars[i])!==String(h.par)?'class="anders"':''} oninput="teeParPerHoleTotaal()"></label>`).join('')}</div>
+  </details>`;
+}
+function teeParPerHoleTotaal(){
+  const inputs = Array.from(document.querySelectorAll('[id^="teeHp_"]'));
+  const som = inputs.reduce((a,el)=>a+(parseInt(el.value,10)||0),0);
+  const par = document.getElementById('teePar'); if(par && som) par.value = som;
+  inputs.forEach(el=>el.classList.toggle('anders', String(el.value)!==el.dataset.lus));
+}
+function teeParPerHoleLees(){
+  const inputs = Array.from(document.querySelectorAll('[id^="teeHp_"]'));
+  if(!inputs.length) return undefined;
+  const pars = inputs.map(el=>parseInt(el.value,10));
+  if(pars.some(p=>isNaN(p) || p<3 || p>6)) return 'fout';
+  return inputs.some((el,i)=>String(pars[i])!==el.dataset.lus) ? pars : null;
+}
 function openTeeModal(combId, teeId){
   const tee = teeId ? teeById(teeId) : null;
   const comb = combinatieById(combId);
@@ -2649,6 +2697,7 @@ function openTeeModal(combId, teeId){
       <div class="fg"><label>Slope Rating</label><input type="number" id="teeSlope" value="${tee?tee.slope_rating:''}" placeholder="bijv. 128"></div>
     </div>
     <div class="fg"><label>Par <span class="hint">(automatisch berekend uit de holes, aan te passen)</span></label><input type="number" id="teePar" value="${tee?tee.par:parDefault}"></div>
+    ${teeParPerHoleHtml(comb, tee)}
     <div class="brow"><button class="btn bp bf" onclick="saveTee('${combId}'${tee?`,'${tee.id}'`:''})">Opslaan</button><button class="btn bg bf" onclick="closeModal('moTee')">Annuleren</button></div>
   `);
 }
@@ -2658,6 +2707,8 @@ async function saveTee(combId, id){
   const slope = parseInt(document.getElementById('teeSlope').value);
   const par = parseInt(document.getElementById('teePar').value);
   if(!kleur||isNaN(cr)||isNaN(slope)||isNaN(par)){ toast('Vul alle velden correct in', true); return; }
+  const holePars = teeParPerHoleLees();
+  if(holePars==='fout'){ toast('Vul bij de par per hole overal 3, 4, 5 of 6 in', true); return; }
   // Een nieuwe tee mag elke beheerder toevoegen (ook aan een baan van een
   // ander). Een bestaande tee wijzigen: wie hem of de baan heeft ingevoerd, en
   // sinds v1.48.0 ook een andere Toernooi Admin — met melding aan de Super Admin.
@@ -2666,12 +2717,13 @@ async function saveTee(combId, id){
   const tee = id ? teeById(id) : null;
   if(id && !(magTeeBewerken(tee, baan) || magBaanInhoudBewerken(baan))){ geenRechten(); return; }
   const nieuw = {kleur, course_rating:cr, slope_rating:slope, par};
+  if(holePars!==undefined && TEEPAR_AAN) nieuw.hole_pars = holePars;
   const waar = (baan?baan.naam:'?')+' — '+(comb?comb.naam:'?');
   try{
     let gemeld = false;
     if(id){
       const oud = {kleur: tee.kleur, course_rating: Number(tee.course_rating), slope_rating: Number(tee.slope_rating), par: Number(tee.par)};
-      const gewijzigd = ['kleur','course_rating','slope_rating','par'].some(k=>oud[k]!==nieuw[k]);
+      const gewijzigd = ['kleur','course_rating','slope_rating','par'].some(k=>oud[k]!==nieuw[k]) || ('hole_pars' in nieuw && JSON.stringify(tee.hole_pars||null)!==JSON.stringify(nieuw.hole_pars));
       const vreemd = isToernooiAdmin() && !magTeeBewerken(tee, baan);
       let logId = null;
       if(vreemd && gewijzigd){
@@ -2818,6 +2870,7 @@ function scoreKentHcpVast(score){ return !!score && Object.prototype.hasOwnPrope
 let PH_HANDMATIG_AAN = false;
 let MAXPH_AAN = false;          // kolom toernooien.max_playing_hcp bestaat (v1.52.0)
 let WEGVAL_AAN = false;         // kolommen toernooien.wegval_rondes en toernooi_rondes.telt_altijd bestaan (v1.53.0)
+let TEEPAR_AAN = false;         // kolom tees.hole_pars bestaat (v1.63.0)
 let GAST_AAN = false;           // kolom toernooi_deelnemers.gast bestaat (v1.61.0)
 let HCPTOON_AAN = false;        // kolommen toernooien.toon_ph en toernooien.toon_exact bestaan (v1.55.0)
 let TOERNOOI_SPEL_AAN = false;  // kolommen toernooien.scoring_types en toernooien.muntjes bestaan (v1.54.0)
@@ -2855,7 +2908,8 @@ async function legAfgerondeKaartenVast(spelerId, oudeHcp){
   for(const k of teDoen) await sbPa('scores', k.id, {hcp_vast:true, exact_hcp:oudeHcp});
   return teDoen.map(k=>{ const r = rondeById(k.ronde_id); return r ? r.naam : 'een ronde'; });
 }
-function berekenScore(holeScores, holes, pH){
+function berekenScore(holeScores, holes, pH, tee){
+  holes = holesVoorTee(holes, tee);
   let bruto=0, sf=0, compleet=true;
   let bN=0, eN=0, bB=0, eB=0;
   for(let i=0;i<holes.length;i++){
@@ -2877,7 +2931,8 @@ function berekenScore(holeScores, holes, pH){
 // handicap (bv. een medespeler heeft voor deze speler alvast een paar holes
 // ingetikt, terwijl die speler zelf nog geen tee heeft gekozen) — dan alleen
 // de bruto-optelling, geen netto/stableford (die hebben een pH nodig).
-function scOfficieleUitkomst(holeScores, holes, pH){
+function scOfficieleUitkomst(holeScores, holes, pH, tee){
+  holes = holesVoorTee(holes, tee);
   if(pH==null){
     let bruto=0, any=false;
     for(let i=0;i<(holes?holes.length:18);i++){ const v=holeScores[i]; if(v==null) continue; any=true; bruto+=v; }
@@ -3786,7 +3841,7 @@ async function herberekenRondeScores(rondeId){
     if(!tee || !speler) continue;
     const hcp = kaartHcp(score, speler, tee, toernooi);
     const freshPH = hcp.pH;
-    const uitkomst = berekenScore(score.hole_scores, holes, freshPH);
+    const uitkomst = berekenScore(score.hole_scores, holes, freshPH, tee);
     const gewijzigd = score.playing_hcp!==freshPH || score.stableford!==uitkomst.stableford ||
       score.bruto!==uitkomst.bruto || score.netto!==uitkomst.netto ||
       score.birdies_netto!==uitkomst.birdies_netto || score.eagles_netto!==uitkomst.eagles_netto ||
@@ -3899,7 +3954,7 @@ async function saveHandicaps(rondeId){
         const pH = kaartHcp({...w.sc, ph_handmatig: w.waarde}, sp, tee, toernooi).pH;
         const velden = {ph_handmatig: w.waarde, playing_hcp: pH, updated_at: nu};
         if(Array.isArray(w.sc.hole_scores) && holes){
-          const u = scOfficieleUitkomst(w.sc.hole_scores, holes, pH);
+          const u = scOfficieleUitkomst(w.sc.hole_scores, holes, pH, tee);
           Object.assign(velden, {bruto: u.bruto, netto: u.netto, stableford: u.stableford,
             birdies_netto: u.birdies_netto, eagles_netto: u.eagles_netto, birdies_bruto: u.birdies_bruto, eagles_bruto: u.eagles_bruto});
         }
@@ -5978,7 +6033,7 @@ async function openScoreModal(rondeId, forceSpelerId){
       ${deeln.map(d=>{const sp=allSpelers.find(s=>s.id===d.speler_id); return sp?`<option value="${sp.id}" ${spelerId===sp.id?'selected':''}>${esc(sp.naam)}</option>`:'';}).join('')}
     </select></div>`;
   }
-  window._scCtx = {rondeId, holes, tees, toernooi, readOnly, currentPH:null, existingScore:null, muntjesAan:rondeHeeftMuntjes(ronde), muntjes:[]};
+  window._scCtx = {rondeId, holes, holesBasis: holes, tees, toernooi, readOnly, currentPH:null, existingScore:null, muntjesAan:rondeHeeftMuntjes(ronde), muntjes:[]};
   openModalHtml('moScore', `<h3>${rondeTitelHtml}</h3>
     ${readOnly?'<p style="font-size:.78rem;color:var(--tl);font-family:\'Inter\',sans-serif;margin-bottom:10px">Deze ronde is gesloten — alleen-lezen.</p>':''}
     ${spelerPickerHtml}
@@ -6126,7 +6181,7 @@ function holeGridHtml(holes, existing, readOnly, log, spelerId){
     }
     rows += `<div class="holerow">
       <div class="hn">${i+1}</div>
-      <div class="hp">par <b>${h.par}</b> · si ${h.si}</div>
+      <div class="hp">par <b id="hpar${i}">${h.par}</b> · si ${h.si}</div>
       <div class="hstroke" id="hstroke${i}"></div>
       <input type="number" min="0" max="15" inputmode="numeric" id="h${i}" class="${conceptCls.trim()}" value="${v!=null?v:''}" ${readOnly?'disabled':''} oninput="scoreInputVeranderd(${i},${holes.length});this.classList.remove('concept','concept-afwijkend')">
       <div class="hpts pts-empty" id="pt${i}">—</div>
@@ -6166,7 +6221,7 @@ async function scPasHuidigeHcpToe(){
   if(!confirm('De handicap van deze kaart vervangen door de huidige handicap van '+speler.naam+' ('+fH(speler.exact_hcp)+', playing hcp '+fPH(nieuwPH)+')? De punten van deze kaart worden opnieuw berekend.')) return;
   try{
     const sc = ctx.existingScore;
-    const u = berekenScore(sc.hole_scores, ctx.holes, nieuwPH);
+    const u = berekenScore(sc.hole_scores, ctx.holesBasis||ctx.holes, nieuwPH, tee);
     await sbPa('scores', sc.id, {
       exact_hcp: speler.exact_hcp, hcp_vast: true, tee_id: tee.id,
       playing_hcp: nieuwPH, bruto: u.bruto, netto: u.netto, stableford: u.stableford,
@@ -6182,6 +6237,10 @@ function onTeeChange(){
   const ctx = window._scCtx;
   const teeId = document.getElementById('scTee').value;
   const tee = teeId?teeById(teeId):null;
+  // Par van de gekozen tee (sinds v1.63.0): ctx.holes is altijd de kaart van
+  // de speler zelf; ctx.holesBasis die van de lus.
+  ctx.holes = holesVoorTee(ctx.holesBasis||ctx.holes, tee);
+  ctx.holes.forEach((h,i)=>{ const el = document.getElementById('hpar'+i); if(el) el.textContent = h.par; });
   const speler = allSpelers.find(s=>s.id===ctx.spelerId);
   // Staat de handicap van deze kaart vast, dan rekent de kaart daarmee — niet
   // met de actuele handicap van de speler (zie kaartHcp).
@@ -6474,11 +6533,17 @@ function scKiesMedeTee(ci, teeId){
   if(grid) grid.innerHTML = scoreGridHtml(ctx);
   if(daarna) daarna();
 }
+// De holes (met par) van een kolom-speler: van jezelf ctx.holes, van een
+// medespeler die van zijn tee (zie scMedeTee).
+function scHolesVoor(ctx, subjectId){
+  if(subjectId===ctx.spelerId) return ctx.holes;
+  return holesVoorTee(ctx.holesBasis||ctx.holes, scMedeTee(ctx, subjectId));
+}
 function scPuntenVoor(ctx, subjectId, holeIndex, waarde){
   if(waarde==null) return null;
   const pH = scPlayingHcpVoor(ctx, subjectId);
   if(pH==null) return null;
-  const h = ctx.holes[holeIndex];
+  const h = scHolesVoor(ctx, subjectId)[holeIndex];
   return sfp(waarde, h.par, shotsH(pH, h));
 }
 function scPtKlasse(p){ return p==null ? '' : ' pt-'+Math.min(p,4); }
@@ -6678,7 +6743,7 @@ function scSubtotalenRijenHtml(ctx, kolomSpelers){
   const perSpeler = kolomSpelers.map(id=>{
     const holeScores = scHoleScoresWeergave(ctx, id);
     const pH = scPlayingHcpVoor(ctx, id);
-    return scLiveTotalen(holeScores, ctx.holes, pH);
+    return scLiveTotalen(holeScores, scHolesVoor(ctx, id), pH);
   });
   return rijen.map(({label,key},ri)=>{
     let row = `<div class="sc-flabel${ri===0?' sc-subtot':''}">${label}</div>`;
@@ -6758,14 +6823,14 @@ function scGridInputVeranderd(kolomIdx, holeIndex, aantalHoles){
     if(pH==null && subjectId!==ctx.spelerId && (ctx.tees||[]).length){
       el.value='';
       scVraagMedeTee(kolomIdx, ()=>{
-        const w2 = streepWaarde(ctx.holes[holeIndex], scPlayingHcpVoor(ctx, subjectId));
+        const w2 = streepWaarde(scHolesVoor(ctx, subjectId)[holeIndex], scPlayingHcpVoor(ctx, subjectId));
         const el2 = document.getElementById('scc_'+kolomIdx+'_'+holeIndex);
         if(w2==null || !el2) return;
         el2.value = w2; scGridCommit(kolomIdx, holeIndex, aantalHoles);
       });
       return;
     }
-    const w = streepWaarde(ctx.holes[holeIndex], pH);
+    const w = streepWaarde(scHolesVoor(ctx, subjectId)[holeIndex], pH);
     if(w==null){
       const sp = allSpelers.find(x=>x.id===subjectId);
       toast('Een streep kan pas als de playing handicap'+(subjectId===ctx.spelerId?'':' van '+(sp?sp.naam:'deze speler'))+' bekend is (tee gekozen)', true);
@@ -6892,7 +6957,7 @@ async function officieelBijwerken(rondeId, spelerId, teeId, pH){
   log.forEach(l=>{ if(l.hole_index>=0 && l.hole_index<18) holeScores[l.hole_index] = l.waarde; });
   const rij = (await sbG('scores','ronde_id=eq.'+rondeId+'&speler_id=eq.'+spelerId) || [])[0];
   const ph = rij ? (kaartPhHandmatig(rij)!=null ? kaartPhHandmatig(rij) : (rij.playing_hcp!=null ? rij.playing_hcp : pH)) : pH;
-  const u = scOfficieleUitkomst(holeScores, holes, ph==null?null:ph);
+  const u = scOfficieleUitkomst(holeScores, holes, ph==null?null:ph, teeById((rij && rij.tee_id) || teeId));
   const payload = {hole_scores: holeScores, playing_hcp: ph==null?null:ph, bruto:u.bruto, netto:u.netto, stableford:u.stableford,
     birdies_netto:u.birdies_netto, eagles_netto:u.eagles_netto, birdies_bruto:u.birdies_bruto, eagles_bruto:u.eagles_bruto,
     ingevoerd_door:'speler', updated_at: new Date().toISOString()};
@@ -7026,7 +7091,7 @@ async function scSyncOfficieleScore(subjectId, ingevoerdDoor){
   // Heeft hij nog geen rij, dan wordt die — zoals altijd — aangemaakt.
   if(subjectId!==ctx.spelerId && !isAdmin()){
     const bekend = (ctx.kolomScores||[]).find(sc=>sc.speler_id===subjectId && sc.id);
-    if(bekend) return scOfficieleUitkomst(holeScores, ctx.holes, bekend.playing_hcp!=null ? bekend.playing_hcp : null);
+    if(bekend) return scOfficieleUitkomst(holeScores, ctx.holesBasis||ctx.holes, bekend.playing_hcp!=null ? bekend.playing_hcp : null, teeById(bekend.tee_id));
   }
   let pH = null, teeId = null;
   if(subjectId===ctx.spelerId){
@@ -7037,7 +7102,7 @@ async function scSyncOfficieleScore(subjectId, ingevoerdDoor){
     const rij = (ctx.kolomScores||[]).find(s=>s.speler_id===subjectId);
     if(rij){ pH = rij.playing_hcp!=null?rij.playing_hcp:null; teeId = rij.tee_id||null; }
   }
-  const uitkomst = scOfficieleUitkomst(holeScores, ctx.holes, pH);
+  const uitkomst = scOfficieleUitkomst(holeScores, ctx.holesBasis||ctx.holes, pH, teeById(teeId));
   const payload = {
     tee_id: teeId, hole_scores: holeScores, playing_hcp: pH,
     bruto: uitkomst.bruto, netto: uitkomst.netto, stableford: uitkomst.stableford,
@@ -7376,6 +7441,7 @@ function renderMuntjesKlassementBody(body, muntjesRondes, muntjesRijen, scores, 
    ========================================================= */
 // Netto stableford-punten per hole voor deze kaart (18 lang), 0 waar leeg.
 function stablefordPtsPerHole(score, holes){
+  holes = holesVoorScore(score, holes);
   const pH = score.playing_hcp;
   return score.hole_scores.map((v,i)=> v==null?0:sfp(v, holes[i].par, shotsH(pH, holes[i])));
 }
@@ -7388,6 +7454,7 @@ function effectieveStablefordVoorRonde(score, ronde, holes){
   const spelvorm = ronde.spelvorm || 'regulier';
   let basis = score.stableford;
   if(spelvorm !== 'regulier' && holes && holes.length){
+    holes = holesVoorScore(score, holes);
     const pts = stablefordPtsPerHole(score, holes);
     if(spelvorm === 'hidden_holes'){
       const hh = (ronde.hidden_holes && ronde.hidden_holes.length) ? ronde.hidden_holes : null;
@@ -7442,6 +7509,7 @@ function fmtPts(n){
 // par + ontvangen slagen op die hole + 2. Bijv. par 5 met 1 slag mee -> max. 8.
 function absStrokeplayVoorScore(score, holes){
   if(!score || !score.hole_scores || !holes || score.playing_hcp==null) return null;
+  holes = holesVoorScore(score, holes);
   let bruto = 0;
   for(let i=0;i<holes.length;i++){
     const v = score.hole_scores[i];
@@ -7453,6 +7521,7 @@ function absStrokeplayVoorScore(score, holes){
 }
 function countbackSegmentsSf(score, holes){
   if(!score || !score.hole_scores || !holes) return [0,0,0,0];
+  holes = holesVoorScore(score, holes);
   const pH = score.playing_hcp;
   const pts = score.hole_scores.map((v,i)=> v==null?0:sfp(v, holes[i].par, shotsH(pH, holes[i])));
   const sum = arr=>arr.reduce((a,b)=>a+b,0);
@@ -8137,7 +8206,7 @@ async function renderScorekaartPopup(scoreId){
   const ronde = rondeById(score.ronde_id);
   const comb = ronde?combinatieById(ronde.combinatie_id):null;
   const baan = comb?baanById(comb.baan_id):null;
-  const holes = combinatieHoles(comb);
+  const holes = holesVoorScore(score, combinatieHoles(comb));
   const speler = allSpelers.find(s=>s.id===score.speler_id);
   if(!holes || !speler){ toast('Kon rondegegevens niet laden', true); return; }
   const pH = score.playing_hcp;
