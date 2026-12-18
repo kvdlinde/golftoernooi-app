@@ -589,7 +589,7 @@ let SBK = 'sb_publishable_8sV-EaUZ1rCNGbA-G13dSQ_L6IFWSBO';
    kleine fixes, minor voor nieuwe functies, major voor grote ingrepen).
    Wordt getoond in de header, zo zie je in één oogopslag welke versie
    live staat. */
-const APP_VERSION = '1.61.0';
+const APP_VERSION = '1.62.0';
 try{ localStorage.removeItem('klassementToernooi'); }catch(e){}
 (function(){
   const el = document.getElementById('hdrSub');
@@ -734,15 +734,21 @@ function spelersMetEmail(email, behalveId){
 /* ---------- HOLE ALLOCATIE (WHS-methode) ---------- */
 // Hoeveel slagen krijgt/geeft een speler op een hole met gegeven stroke index (1-18),
 // bij een playing handicap pH (positief = hoger dan scratch, negatief = plus-hcp).
-function shots(pH, si){
+function shots(pH, si, n){
+  // n = aantal holes van de ronde (18, of 9 sinds v1.62.0). Bij 9 holes is si
+  // hier de rangorde 1-9 van de hole binnen die negen (zie combinatieHoles).
+  n = n || 18;
+  if(pH==null || isNaN(pH)) return 0;
   const abs = Math.abs(pH);
-  const base = Math.floor(abs/18);
-  const extra = abs%18;
+  const base = Math.floor(abs/n);
+  const extra = abs%n;
   // Plus-handicap (sinds v1.60.1): slagen teruggeven begint bij de makkelijkste
-  // hole (SI 18, dan 17, ...), zoals de WHS voorschrijft — niet bij SI 1.
-  if(pH<0) return -(base + (si>18-extra?1:0));
+  // hole (hoogste SI), zoals de WHS voorschrijft — niet bij SI 1.
+  if(pH<0) return -(base + (si>n-extra?1:0));
   return base + (si<=extra?1:0);
 }
+// Slagen op een hole uit combinatieHoles: werkt voor 9 en 18 holes.
+function shotsH(pH, h){ return h ? shots(pH, h.sr!=null ? h.sr : h.si, h.n || 18) : 0; }
 // Netto stableford-punten voor één hole.
 function sfp(score, par, sh){
   if(score==null || isNaN(score)) return null;
@@ -777,9 +783,18 @@ function hcpRegel(regel){
   if(regel!=null && typeof regel==='object') return { pct: regel.allowance_pct==null?100:Number(regel.allowance_pct), max: (regel.max_playing_hcp==null||regel.max_playing_hcp==='')?null:Number(regel.max_playing_hcp) };
   return { pct: regel==null?100:Number(regel), max: null };
 }
+// Aantal holes waarvoor een tee geldt (9 of 18).
+function teeAantalHoles(tee){
+  if(!tee) return 18;
+  const h = combinatieHoles(combinatieById(tee.combinatie_id));
+  return h && h.length===9 ? 9 : 18;
+}
 function playingHandicap(exactHcp, tee, regel){
   if(!tee) return null;
-  const ch = courseHandicapOnafgerond(exactHcp, tee.slope_rating, tee.course_rating, tee.par);
+  // 9 holes (sinds v1.62.0), WHS: (handicap / 2) × slope/113 + (CR − par),
+  // met de course rating en par van de negen.
+  const hcp = (exactHcp!=null && teeAantalHoles(tee)===9) ? parseFloat(exactHcp)/2 : exactHcp;
+  const ch = courseHandicapOnafgerond(hcp, tee.slope_rating, tee.course_rating, tee.par);
   if(ch==null || isNaN(ch)) return null;
   const r = hcpRegel(regel);
   let ph = Math.round(ch*r.pct/100);
@@ -2260,7 +2275,16 @@ function combinatieHoles(comb){
   if(!comb) return null;
   const l1 = lusById(comb.lus1_id);
   if(!l1) return null;
-  if(!comb.lus2_id) return l1.holes; // lus is zelf al 18 holes
+  if(!comb.lus2_id){
+    // Losse lus (18 of, sinds v1.62.0, 9 holes). Bij 9 holes: sr = rangorde
+    // van de SI binnen de negen (1 = moeilijkste), zodat slagen goed verdeeld
+    // worden of de kaart nu SI 1-9 of bv. 1,3,5,…,17 gebruikt.
+    const n = l1.holes.length;
+    if(n===18) return l1.holes;
+    const volgorde = l1.holes.map((h,i)=>({i, si:Number(h.si)})).sort((a,b)=>(a.si-b.si)||(a.i-b.i));
+    const rang = {}; volgorde.forEach((x,k)=>rang[x.i]=k+1);
+    return l1.holes.map((h,i)=>({...h, sr: rang[i], n}));
+  }
   const l2 = lusById(comb.lus2_id);
   if(!l2) return null;
   return [...l1.holes, ...l2.holes];
@@ -2326,8 +2350,11 @@ function renderBanenPanel(){
     // Een lus van 18 holes staat al op zichzelf en krijgt automatisch een eigen
     // combinatie (zie voegTeeToeAanLus) — die twee apart tonen is voor de gebruiker
     // gewoon dezelfde baan twee keer. Toon zo'n lus daarom als ÉÉN kaart mét tees.
-    const lussenSolo = lussen.filter(l=>l.holes.length===18);
-    const lussenBouwsteen = lussen.filter(l=>l.holes.length!==18);
+    // Sinds v1.62.0 staat ook een lus van 9 holes op zichzelf, met eigen tees.
+    // Negens combineren tot 18 kan niet meer nieuw: de stroke index hangt af
+    // van de combinatie. Maak daarvoor een eigen lus van 18 holes. Bestaande
+    // combinaties blijven werken en zichtbaar.
+    const lussenSolo = lussen.slice().sort((a,b)=>(b.holes.length-a.holes.length)||a.naam.localeCompare(b.naam));
     const combsMulti = combs.filter(c=>c.lus2_id);
     const open = baanOpenIds.has(baan.id);
     // Super Admin: alles. Toernooi Admin: alleen zijn eigen banen bewerken;
@@ -2358,7 +2385,7 @@ function renderBanenPanel(){
           const comb = combinatieVoorLus(l.id);
           const tees = comb ? allTees.filter(t=>t.combinatie_id===comb.id) : [];
           return `<div class="rc"><div class="rch">
-            <div><div class="rd" style="font-size:.95rem">${esc(l.naam)}</div><div class="rm">18 holes · par ${l.holes.reduce((a,x)=>a+x.par,0)} · ${tees.length} tee(s)</div></div>
+            <div><div class="rd" style="font-size:.95rem">${esc(l.naam)}</div><div class="rm">${l.holes.length} holes · par ${l.holes.reduce((a,x)=>a+x.par,0)} · ${tees.length} tee(s)</div></div>
             <div class="brow">
               <button class="btn bp bsm" onclick="voegTeeToeAanLus('${baan.id}','${l.id}')">+ Tee</button>
               ${inhoud?`<button class="btn bg bsm" onclick="openLusModal('${baan.id}','${l.id}')">Holes bewerken</button>`:''}
@@ -2368,21 +2395,11 @@ function renderBanenPanel(){
           ${tees.length?`<div class="ra">${tees.map(t=>`<span class="sp sbdg">${esc(t.kleur)} · CR ${t.course_rating} / Slope ${t.slope_rating}${teeKnoppen(t, comb.id)}</span>`).join('')}</div>`:''}
           </div>`;
         }).join('') : ''}
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
-          <b style="font-family:'Inter',sans-serif;font-size:.8rem;color:var(--tm)">Lussen (9-holes bouwstenen)</b>
-          ${inhoud?`<button class="btn bg bsm" onclick="openLusModal('${baan.id}')">+ Lus</button>`:''}
-        </div>
-        ${lussenBouwsteen.length? lussenBouwsteen.map(l=>`
-          <div class="rc"><div class="rch">
-            <div><div class="rd" style="font-size:.95rem">${esc(l.naam)}</div><div class="rm">${l.holes.length} holes · par ${l.holes.reduce((a,x)=>a+x.par,0)}</div></div>
-            ${inhoud?`<div class="brow">
-              <button class="btn bg bsm" onclick="openLusModal('${baan.id}','${l.id}')">Bewerken</button>${bewerkbaar?`<button class="btn bd bsm" onclick="verwijderLus('${l.id}')">×</button>`:''}
-            </div>`:''}
-          </div></div>`).join('') : '<div class="empty">Nog geen losse 9-holes lussen — gebruik "+ Lus" hierboven alleen als je baan uit losse negens bestaat die je moet combineren.</div>'}
-        ${(lussenBouwsteen.length || combsMulti.length) ? `
+        ${inhoud?`<div style="display:flex;justify-content:flex-end;margin:4px 0 6px"><button class="btn bg bsm" onclick="openLusModal('${baan.id}')">+ Lus</button></div>`:''}
+        ${lussenSolo.length?'':'<div class="empty">Nog geen lussen. Voeg met "+ Lus" een lus van 18 of 9 holes toe, en daarna de tees.</div>'}
+        ${combsMulti.length ? `
         <div style="display:flex;align-items:center;justify-content:space-between;margin:14px 0 6px">
-          <b style="font-family:'Inter',sans-serif;font-size:.8rem;color:var(--tm)">Combinaties van meerdere 9-holes lussen</b>
-          ${inhoud?`<button class="btn bg bsm" onclick="openCombinatieModal('${baan.id}')" ${lussenBouwsteen.length?'':'disabled'}>+ Combinatie</button>`:''}
+          <b style="font-family:'Inter',sans-serif;font-size:.8rem;color:var(--tm)">Oudere combinaties van twee negens</b>
         </div>
         ${combsMulti.length? combsMulti.map(c=>{
           const tees = allTees.filter(t=>t.combinatie_id===c.id);
@@ -2439,13 +2456,13 @@ function holesEditorHtml(n, holes){
 }
 function openLusModal(baanId, lusId){
   const lus = lusId ? lusById(lusId) : null;
-  const n = lus ? lus.holes.length : 9;
+  const n = lus ? lus.holes.length : 18;
   openModalHtml('moLus', `
     <h3>${lus?'Lus bewerken':'Nieuwe lus'}</h3>
-    <div class="fg"><label>Naam</label><input type="text" id="lusNaam" value="${lus?esc(lus.naam):''}" placeholder="bijv. Noord, A, Voor 9"></div>
+    <div class="fg"><label>Naam</label><input type="text" id="lusNaam" value="${lus?esc(lus.naam):''}" placeholder="bijv. 18-Loch Gelb-Grün, of 9-Loch Gelb"></div>
     ${lus?'':`<div class="fg"><label>Aantal holes</label><select id="lusAantal">
-      <option value="9">9 (bouwsteen om te combineren)</option>
-      <option value="18">18 (staat al op zichzelf)</option>
+      <option value="18">18 holes</option>
+      <option value="9">9 holes</option>
     </select></div>`}
     <div class="fg">
       <label>Snel invullen vanaf scorekaart <span class="hint">één regel per hole, als "par,si" — bijv. 4,7 — van boven naar beneden zoals op de kaart</span></label>
@@ -2625,6 +2642,7 @@ function openTeeModal(combId, teeId){
   openModalHtml('moTee', `
     <h3>${tee?'Tee bewerken':'Nieuwe tee'}</h3>
     <p style="font-size:.8rem;color:var(--tl);margin-bottom:12px;font-family:'Inter',sans-serif">${combinatieLabel(comb)}</p>
+    ${(combinatieHoles(comb)||[]).length===9?`<p style="font-size:.78rem;color:var(--tm);background:var(--cr);border-radius:8px;padding:8px 10px;margin-bottom:12px;font-family:'Inter',sans-serif">Dit is een lus van 9 holes. Vul de course rating en par <b>voor 9 holes</b> in, zoals op de scorekaart (bijv. CR 35.2, par 36). De app rekent de playing handicap dan volgens de WHS-regel voor 9 holes.</p>`:''}
     <div class="fg"><label>Kleur / naam</label><input type="text" id="teeKleur" value="${tee?esc(tee.kleur):''}" placeholder="bijv. Geel"></div>
     <div class="fr">
       <div class="fg"><label>Course Rating</label><input type="number" step="0.1" id="teeCR" value="${tee?tee.course_rating:''}" placeholder="bijv. 71.2"></div>
@@ -2840,11 +2858,11 @@ async function legAfgerondeKaartenVast(spelerId, oudeHcp){
 function berekenScore(holeScores, holes, pH){
   let bruto=0, sf=0, compleet=true;
   let bN=0, eN=0, bB=0, eB=0;
-  for(let i=0;i<18;i++){
+  for(let i=0;i<holes.length;i++){
     const v = holeScores[i];
     const par = holes[i].par, si = holes[i].si;
     if(v==null || isNaN(v)){ compleet=false; continue; }
-    const sh = shots(pH, si);
+    const sh = shotsH(pH, holes[i]);
     const p = sfp(v, par, sh);
     bruto += v; sf += p;
     const netDiff = v - par - sh;   // netto t.o.v. par
@@ -2862,7 +2880,7 @@ function berekenScore(holeScores, holes, pH){
 function scOfficieleUitkomst(holeScores, holes, pH){
   if(pH==null){
     let bruto=0, any=false;
-    for(let i=0;i<18;i++){ const v=holeScores[i]; if(v==null) continue; any=true; bruto+=v; }
+    for(let i=0;i<(holes?holes.length:18);i++){ const v=holeScores[i]; if(v==null) continue; any=true; bruto+=v; }
     return {bruto: any?bruto:null, netto:null, stableford:null, birdies_netto:0, eagles_netto:0, birdies_bruto:0, eagles_bruto:0, compleet:false};
   }
   return berekenScore(holeScores, holes, pH);
@@ -2882,7 +2900,7 @@ function scLiveTotalen(holeScores, holes, pH){
     if(v==null || isNaN(v)) continue;
     any = true;
     bruto += v;
-    if(pH!=null) sf += sfp(v, holes[i].par, shots(pH, holes[i].si));
+    if(pH!=null) sf += sfp(v, holes[i].par, shotsH(pH, holes[i]));
   }
   return {
     bruto: any ? bruto : null,
@@ -3552,7 +3570,7 @@ function openRondeModal(toernooiId, rondeId){
   const combOpts = allBanen.map(b=>{
     const combs = allCombinaties.filter(c=>c.baan_id===b.id);
     if(!combs.length) return '';
-    return `<optgroup label="${esc(b.naam)}">${combs.map(c=>`<option value="${c.id}" ${r&&r.combinatie_id===c.id?'selected':''}>${esc(c.naam)} (par ${combinatieParTotaal(c)})</option>`).join('')}</optgroup>`;
+    return `<optgroup label="${esc(b.naam)}">${combs.map(c=>`<option value="${c.id}" ${r&&r.combinatie_id===c.id?'selected':''}>${esc(c.naam)} (par ${combinatieParTotaal(c)}${(combinatieHoles(c)||[]).length===9?' · 9 holes':''})</option>`).join('')}</optgroup>`;
   }).join('');
   const volgorde = r ? r.volgorde : (allRondes.filter(x=>x.toernooi_id===toernooiId).length+1);
   const boostActief = !!(r && r.boost_pct && r.boost_pct!==100);
@@ -5802,7 +5820,7 @@ async function openInvoerstatusModal(rondeId){
     const compleet = !!(sc && sc.stableford!=null);
     const aantal = sc && sc.hole_scores ? sc.hole_scores.filter(v=>v!=null).length : 0;
     const conceptAantal = (aantal===0) ? new Set(log.filter(l=>l.speler_id===sp.id).map(l=>l.hole_index)).size : 0;
-    return {sp, compleet, aantal, conceptAantal};
+    return {sp, compleet, aantal, conceptAantal, n: (combinatieHoles(combinatieById((rondeById(rondeId)||{}).combinatie_id))||[]).length || 18};
   }).filter(Boolean).sort((a,b)=>a.sp.naam.localeCompare(b.sp.naam));
   const aantalCompleet = rows.filter(r=>r.compleet).length;
   openModalHtml('moInvoerstatus', `<h3>${esc(baan?baan.naam:ronde.naam)}${comb?' — '+esc(comb.naam):''}</h3>
@@ -5812,7 +5830,7 @@ async function openInvoerstatusModal(rondeId){
         const heeftConcept = !r.compleet && r.aantal===0 && r.conceptAantal>0;
         const bg = r.compleet ? '#e8f5e9' : heeftConcept ? '#fff3e0' : 'var(--redl)';
         const kleur = r.compleet ? '#2e7d32' : heeftConcept ? '#e65100' : 'var(--red)';
-        const tekst = r.compleet ? '✓ Compleet' : heeftConcept ? (r.conceptAantal===18?'Concept compleet':'Concept: '+r.conceptAantal+'/18') : (r.aantal>0?r.aantal+'/18':'Nog niets');
+        const tekst = r.compleet ? '✓ Compleet' : heeftConcept ? (r.conceptAantal>=r.n?'Concept compleet':'Concept: '+r.conceptAantal+'/'+r.n) : (r.aantal>0?r.aantal+'/'+r.n:'Nog niets');
         return `<div onclick="closeModal('moInvoerstatus');openScoreModal('${rondeId}','${r.sp.id}')"
           style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:8px;background:${bg};font-family:'Inter',sans-serif;font-size:.88rem">
         <span>${esc(r.sp.naam)}</span>
@@ -6194,11 +6212,11 @@ function onTeeChange(){
 }
 function renderStrokeDots(){
   const ctx = window._scCtx;
-  for(let i=0;i<18;i++){
+  for(let i=0;i<ctx.holes.length;i++){
     const el = document.getElementById('hstroke'+i);
     if(!el) continue;
     if(ctx.currentPH==null){ el.innerHTML=''; continue; }
-    const sh = shots(ctx.currentPH, ctx.holes[i].si);
+    const sh = shotsH(ctx.currentPH, ctx.holes[i]);
     el.innerHTML = sh>0 ? '<span class="dot"></span>'.repeat(Math.min(sh,2)) : (sh<0?'<span style="color:var(--red);font-size:.6rem">−</span>':'');
   }
 }
@@ -6212,7 +6230,7 @@ function recalcScoreLive(){
     if(isNaN(v)){ pt.textContent='—'; pt.className='hpts pts-empty'; continue; }
     any=true; bruto+=v;
     if(ctx.currentPH==null){ pt.textContent='?'; pt.className='hpts pts-empty'; continue; }
-    const sh = shots(ctx.currentPH, ctx.holes[i].si);
+    const sh = shotsH(ctx.currentPH, ctx.holes[i]);
     const p = sfp(v, ctx.holes[i].par, sh);
     sf+=p;
     pt.textContent=p+'pt';
@@ -6270,7 +6288,7 @@ function admFocusEersteHole(){
 // bekend is.
 function streepWaarde(hole, pH){
   if(!hole || pH==null || isNaN(pH)) return null;
-  return hole.par + shots(pH, hole.si) + 2;
+  return hole.par + shotsH(pH, hole) + 2;
 }
 function naarVolgendeHole(i, aantalHoles){
   if(i+1<aantalHoles){
@@ -6461,7 +6479,7 @@ function scPuntenVoor(ctx, subjectId, holeIndex, waarde){
   const pH = scPlayingHcpVoor(ctx, subjectId);
   if(pH==null) return null;
   const h = ctx.holes[holeIndex];
-  return sfp(waarde, h.par, shots(pH, h.si));
+  return sfp(waarde, h.par, shotsH(pH, h));
 }
 function scPtKlasse(p){ return p==null ? '' : ' pt-'+Math.min(p,4); }
 // Sleutel waaronder we (per ronde + speler) onthouden voor welke
@@ -7145,7 +7163,8 @@ async function slaScoreOp(){
   if(knop){ knop.disabled = true; knop.textContent = 'Bezig met opslaan…'; }
   const holeScores = [];
   for(let i=0;i<18;i++){
-    const v = parseInt(document.getElementById('h'+i).value);
+    const el = document.getElementById('h'+i);
+    const v = el ? parseInt(el.value) : NaN;
     holeScores.push(isNaN(v)?null:v);
   }
   try{
@@ -7358,7 +7377,7 @@ function renderMuntjesKlassementBody(body, muntjesRondes, muntjesRijen, scores, 
 // Netto stableford-punten per hole voor deze kaart (18 lang), 0 waar leeg.
 function stablefordPtsPerHole(score, holes){
   const pH = score.playing_hcp;
-  return score.hole_scores.map((v,i)=> v==null?0:sfp(v, holes[i].par, shots(pH, holes[i].si)));
+  return score.hole_scores.map((v,i)=> v==null?0:sfp(v, holes[i].par, shotsH(pH, holes[i])));
 }
 // Het 'effectieve' aantal stableford-punten dat een kaart meetelt voor het
 // klassement van deze ronde: bij spelvorm 'regulier' zonder boost gewoon
@@ -7424,10 +7443,10 @@ function fmtPts(n){
 function absStrokeplayVoorScore(score, holes){
   if(!score || !score.hole_scores || !holes || score.playing_hcp==null) return null;
   let bruto = 0;
-  for(let i=0;i<18;i++){
+  for(let i=0;i<holes.length;i++){
     const v = score.hole_scores[i];
     if(v==null) return null;
-    const cap = holes[i].par + shots(score.playing_hcp, holes[i].si) + 2;
+    const cap = holes[i].par + shotsH(score.playing_hcp, holes[i]) + 2;
     bruto += Math.min(v, cap);
   }
   return {bruto, netto: bruto - score.playing_hcp};
@@ -7435,14 +7454,16 @@ function absStrokeplayVoorScore(score, holes){
 function countbackSegmentsSf(score, holes){
   if(!score || !score.hole_scores || !holes) return [0,0,0,0];
   const pH = score.playing_hcp;
-  const pts = score.hole_scores.map((v,i)=> v==null?0:sfp(v, holes[i].par, shots(pH, holes[i].si)));
+  const pts = score.hole_scores.map((v,i)=> v==null?0:sfp(v, holes[i].par, shotsH(pH, holes[i])));
   const sum = arr=>arr.reduce((a,b)=>a+b,0);
+  if(holes.length===9) return [sum(pts.slice(3,9)), sum(pts.slice(6,9)), pts[8]||0, 0]; // 9 holes: laatste 6, 3, 1
   return [sum(pts.slice(9,18)), sum(pts.slice(12,18)), sum(pts.slice(15,18)), pts[17]||0];
 }
 function countbackSegmentsBruto(score){
   if(!score || !score.hole_scores) return [999,999,999,999];
   const vals = score.hole_scores.map(v=>v==null?0:v);
   const sum = arr=>arr.reduce((a,b)=>a+b,0);
+  if(!score.hole_scores.slice(9).some(v=>v!=null)) return [sum(vals.slice(3,9)), sum(vals.slice(6,9)), vals[8]||0, 0]; // 9 holes
   return [sum(vals.slice(9,18)), sum(vals.slice(12,18)), sum(vals.slice(15,18)), vals[17]||0];
 }
 // Tiebreak op de laatst gespeelde ronde (hoogste volgorde) van elke speler.
@@ -8126,7 +8147,7 @@ async function renderScorekaartPopup(scoreId){
   let lopend = 0;
   const per = holes.map((h,i)=>{
     const v = vals[i];
-    const sh = pH!=null ? shots(pH, h.si) : null;
+    const sh = pH!=null ? shotsH(pH, h) : null;
     const netto = (v!=null && sh!=null) ? v-sh : null;
     const pts = (v!=null && sh!=null) ? sfp(v, h.par, sh) : null;
     if(netto!=null) lopend += (netto-h.par);
